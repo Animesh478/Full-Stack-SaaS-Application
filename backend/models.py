@@ -161,6 +161,10 @@ class Transaction(BaseModel):
     receipt_url: Optional[str] = None
     recurring: bool = False
     recurring_interval: Optional[str] = None  # monthly, weekly
+    recurring_end_date: Optional[str] = None  # ISO date when recurring ends
+    receipt_url: Optional[str] = None  # kept for backward compatibility
+    receipt_file_id: Optional[str] = None
+    receipt_filename: Optional[str] = None
     created_by: str
     created_by_name: Optional[str] = None
     created_at: str = Field(default_factory=_now_iso)
@@ -177,6 +181,8 @@ class TransactionIn(BaseModel):
     note: Optional[str] = None
     recurring: bool = False
     recurring_interval: Optional[str] = None
+    recurring_end_date: Optional[str] = None
+    receipt_file_id: Optional[str] = None
 
 
 class Budget(BaseModel):

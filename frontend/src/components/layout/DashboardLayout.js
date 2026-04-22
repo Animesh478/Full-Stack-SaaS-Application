@@ -1,7 +1,7 @@
 import React from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
-  LayoutDashboard, ArrowRightLeft, Wallet, Building2, Tags,
+  LayoutDashboard, ArrowRightLeft, Wallet, Building2, Tags, Store,
   FileBarChart2, Sparkles, Users, Bell, Shield, User, CreditCard,
   LogOut, ChevronRight, Leaf
 } from "lucide-react";
@@ -15,6 +15,7 @@ const NAV = [
   { to: "/app/budgets", label: "Budgets", icon: Wallet },
   { to: "/app/cost-centers", label: "Cost Centers", icon: Building2 },
   { to: "/app/categories", label: "Categories", icon: Tags },
+  { to: "/app/vendors", label: "Vendors", icon: Store },
   { to: "/app/reports", label: "Reports", icon: FileBarChart2 },
   { to: "/app/ai", label: "AI Assistant", icon: Sparkles, highlight: true },
   { to: "/app/team", label: "Team", icon: Users },

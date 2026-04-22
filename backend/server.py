@@ -1,6 +1,8 @@
 """Finora — Premium fintech SaaS backend."""
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import os
 import secrets
@@ -11,8 +13,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
-from fastapi.responses import PlainTextResponse
+from fastapi import APIRouter, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import PlainTextResponse, Response
 from motor.motor_asyncio import AsyncIOMotorClient
 from starlette.middleware.cors import CORSMiddleware
 
@@ -23,6 +25,7 @@ from ai_service import ask_finora_ai  # noqa: E402
 from auth import (  # noqa: E402
     ROLE_LABELS,
     create_access_token,
+    decode_token,
     get_current_user,
     has_permission,
     hash_password,
@@ -46,6 +49,7 @@ from models import (  # noqa: E402
     VendorIn,
 )
 from seed import seed_organization
+from storage import APP_NAME, init_storage, mime_for_filename, put_object, get_object  # noqa: E402
 
 # ---------- DB ----------
 mongo_url = os.environ["MONGO_URL"]
@@ -431,6 +435,13 @@ async def create_transaction(data: TransactionIn, current=Depends(get_current_us
             {"id": data.vendor_id, "org_id": current["org_id"]}, {"_id": 0}
         )
 
+    receipt_file = None
+    if data.receipt_file_id:
+        receipt_file = await db.files.find_one(
+            {"id": data.receipt_file_id, "org_id": current["org_id"], "is_deleted": False},
+            {"_id": 0},
+        )
+
     doc = {
         "id": _uid(),
         "org_id": current["org_id"],
@@ -446,8 +457,11 @@ async def create_transaction(data: TransactionIn, current=Depends(get_current_us
         "payment_method": data.payment_method or "bank_transfer",
         "note": data.note,
         "receipt_url": None,
+        "receipt_file_id": data.receipt_file_id,
+        "receipt_filename": receipt_file["original_filename"] if receipt_file else None,
         "recurring": data.recurring,
         "recurring_interval": data.recurring_interval,
+        "recurring_end_date": data.recurring_end_date,
         "created_by": current["user_id"],
         "created_by_name": user["full_name"],
         "created_at": _now_iso(),
@@ -485,6 +499,199 @@ async def delete_transaction(tx_id: str, current=Depends(get_current_user)):
         tx_id,
     )
     return {"ok": True}
+
+
+# ---------- File Uploads ----------
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+ALLOWED_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "pdf"}
+
+
+@api.post("/uploads/receipt")
+async def upload_receipt(
+    file: UploadFile = File(...),
+    current=Depends(get_current_user),
+):
+    filename = file.filename or "upload.bin"
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in ALLOWED_EXTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: .{ext}")
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="File exceeds 10 MB limit")
+
+    file_id = _uid()
+    storage_path = f"{APP_NAME}/receipts/{current['org_id']}/{file_id}.{ext}"
+    content_type = file.content_type or mime_for_filename(filename)
+    try:
+        result = put_object(storage_path, data, content_type)
+    except Exception as e:
+        logger.exception("Upload failed")
+        raise HTTPException(status_code=500, detail=f"Upload failed: {e}")
+
+    doc = {
+        "id": file_id,
+        "org_id": current["org_id"],
+        "storage_path": result["path"],
+        "original_filename": filename,
+        "content_type": content_type,
+        "size": result.get("size", len(data)),
+        "uploaded_by": current["user_id"],
+        "is_deleted": False,
+        "created_at": _now_iso(),
+    }
+    await db.files.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/files/{file_id}")
+async def download_file(
+    file_id: str,
+    authorization: Optional[str] = Header(None),
+    auth: Optional[str] = Query(None),
+):
+    token = None
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:]
+    elif auth:
+        token = auth
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    payload = decode_token(token)
+    org_id = payload.get("org_id")
+
+    record = await db.files.find_one(
+        {"id": file_id, "org_id": org_id, "is_deleted": False}, {"_id": 0}
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="File not found")
+    try:
+        data, content_type = get_object(record["storage_path"])
+    except Exception as e:
+        logger.exception("Download failed")
+        raise HTTPException(status_code=500, detail=f"Download failed: {e}")
+    return Response(
+        content=data,
+        media_type=record.get("content_type") or content_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{record["original_filename"]}"',
+        },
+    )
+
+
+@api.delete("/files/{file_id}")
+async def delete_file(file_id: str, current=Depends(get_current_user)):
+    await db.files.update_one(
+        {"id": file_id, "org_id": current["org_id"]},
+        {"$set": {"is_deleted": True}},
+    )
+    # also detach from any transactions
+    await db.transactions.update_many(
+        {"receipt_file_id": file_id, "org_id": current["org_id"]},
+        {"$set": {"receipt_file_id": None, "receipt_filename": None}},
+    )
+    return {"ok": True}
+
+
+# ---------- CSV Bulk Import ----------
+@api.post("/transactions/import-csv")
+async def import_transactions_csv(
+    file: UploadFile = File(...),
+    current=Depends(get_current_user),
+):
+    """
+    Import transactions from a CSV. Expected columns (case-insensitive):
+      date, type, amount, category, cost_center, vendor, payment_method, note
+    Rows with unknown category/cost-center/vendor will be created (if role allows)
+    or left unset.
+    """
+    user = await _get_user(current["user_id"])
+    raw = await file.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    reader = csv.DictReader(io.StringIO(text))
+
+    # index existing org data by lowercase name
+    cats = await db.categories.find({"org_id": current["org_id"]}, {"_id": 0}).to_list(500)
+    ccs = await db.cost_centers.find({"org_id": current["org_id"]}, {"_id": 0}).to_list(500)
+    vds = await db.vendors.find({"org_id": current["org_id"]}, {"_id": 0}).to_list(500)
+    cats_map = {c["name"].lower(): c for c in cats}
+    ccs_map = {c["name"].lower(): c for c in ccs}
+    vds_map = {v["name"].lower(): v for v in vds}
+
+    inserted, skipped, errors = 0, 0, []
+
+    def _norm(d: dict) -> dict:
+        return {(k or "").strip().lower().replace(" ", "_"): (v or "").strip() for k, v in d.items()}
+
+    to_insert = []
+    for idx, row_raw in enumerate(reader, start=2):  # row 1 is headers
+        row = _norm(row_raw)
+        try:
+            tx_type = (row.get("type") or "").lower()
+            if tx_type not in ("income", "expense"):
+                raise ValueError(f"invalid type '{tx_type}'")
+            if not has_permission(current["role"], _tx_permission(tx_type)):
+                raise ValueError(f"role cannot create {tx_type}")
+            amount_str = row.get("amount") or "0"
+            amount = float(amount_str.replace("$", "").replace(",", ""))
+            date_str = row.get("date") or ""
+            # basic date validation
+            datetime.strptime(date_str, "%Y-%m-%d")
+
+            cat = cats_map.get((row.get("category") or "").lower())
+            cc = ccs_map.get((row.get("cost_center") or row.get("costcenter") or "").lower())
+            vendor = vds_map.get((row.get("vendor") or "").lower())
+            payment_method = (row.get("payment_method") or "bank_transfer").lower().replace(" ", "_")
+
+            to_insert.append({
+                "id": _uid(),
+                "org_id": current["org_id"],
+                "type": tx_type,
+                "amount": amount,
+                "date": date_str,
+                "category_id": cat["id"] if cat else None,
+                "category_name": cat["name"] if cat else None,
+                "cost_center_id": cc["id"] if cc else None,
+                "cost_center_name": cc["name"] if cc else None,
+                "vendor_id": vendor["id"] if vendor else None,
+                "vendor_name": vendor["name"] if vendor else None,
+                "payment_method": payment_method,
+                "note": row.get("note") or None,
+                "receipt_url": None,
+                "receipt_file_id": None,
+                "receipt_filename": None,
+                "recurring": False,
+                "recurring_interval": None,
+                "recurring_end_date": None,
+                "created_by": current["user_id"],
+                "created_by_name": user["full_name"],
+                "created_at": _now_iso(),
+            })
+        except Exception as e:
+            skipped += 1
+            errors.append({"row": idx, "error": str(e)})
+
+    if to_insert:
+        await db.transactions.insert_many(to_insert)
+        inserted = len(to_insert)
+        await _log_audit(
+            current["org_id"],
+            current["user_id"],
+            user["full_name"],
+            "imported",
+            "transactions",
+            None,
+            f"Imported {inserted} rows from CSV",
+        )
+
+    return {
+        "inserted": inserted,
+        "skipped": skipped,
+        "errors": errors[:20],  # limit error list
+    }
 
 
 async def _maybe_budget_alert(org_id: str, cost_center_id: str | None, date_str: str):
@@ -957,6 +1164,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.on_event("startup")
+async def _startup():
+    try:
+        init_storage()
+    except Exception as e:
+        logger.warning("Object storage init deferred: %s", e)
 
 
 @app.on_event("shutdown")

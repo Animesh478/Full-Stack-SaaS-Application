@@ -1,0 +1,48 @@
+{
+  "summary": "Iteration 2 — focused testing of 4 new features (file upload + receipt attach, CSV import, recurring duration, Vendors page). Backend: 15/15 new pytest cases pass (uploads accept JPG/PNG/PDF, reject .exe with 400, header AND query auth both download files, file binary integrity verified, soft-delete clears receipt_file_id/receipt_filename from referencing transactions, CSV import returns {inserted, skipped, errors[]} with correct row counts and detailed errors, unknown category/cost_center/vendor names insert with null FKs, viewer role properly skipped on CSV import, recurring_interval + recurring_end_date persist on transactions, vendor RBAC enforced). Frontend: /app/vendors page renders 16 seeded vendors with search box and admin add form; sidebar shows new 'Vendors' nav between Categories and Reports; Transactions page has 'CSV Import' button (data-testid='csv-import-btn'), 'New transaction' button opens form with 'Recurring transaction' checkbox that reveals Interval dropdown (defaulting Monthly) + 'Ends on' date picker; form has 'Attach receipt (image or PDF)' click-to-upload area; transactions table has Receipt column with View button (data-testid='tx-receipt-<id>') and recurring marker ↻ visible on rows.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/transactions/import-csv", "issue": "Errors list contains generic strings like \"role cannot create expense\" but does not include the row's parsed type/date for context. Minor — useful for UX."},
+      {"endpoint": "POST /api/uploads/receipt", "issue": "10MB cap is enforced AFTER reading entire file into memory (await file.read() then len check). For large multi-GB POSTs an attacker can OOM the worker. Recommend streaming + size guard."},
+      {"endpoint": "GET /api/files/{file_id}", "issue": "decode_token errors (expired/invalid JWT) propagate as raw HTTPException from auth.decode_token; verify it returns 401 (not 500) on malformed tokens — not directly tested for malformed string."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Transactions — New Transaction form", "issues": ["Uses native browser date inputs (<input type='date'>) for both 'Date' and 'Ends on' instead of a shadcn Calendar component — inconsistent with premium design language used elsewhere in Finora."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration2.py",
+    "/app/test_reports/pytest/iteration_2.xml"
+  ],
+  "action_items": [
+    "(LOW) Stream uploads with size-guard instead of buffering full file in memory before checking 10MB cap.",
+    "(LOW) Enrich CSV import error entries with the offending column value for better UX.",
+    "(LOW) Replace native <input type='date'> on Transactions form with shadcn Calendar/DatePicker for design consistency.",
+    "(INFO) Iteration-1 minor items still open: 6-month trend label dedup is now FIXED in code (verified _dashboard_snapshot uses proper month decrement); CSV report now uses PlainTextResponse — both confirmed in current server.py."
+  ],
+  "critical_code_review_comments": [
+    "server.py is now ~1180 lines — split into routers (uploads, transactions, vendors, files, ai, billing) for maintainability.",
+    "storage.py uses synchronous `requests` calls inside async FastAPI handlers — blocks the event loop for the duration of every put/get to Emergent object storage. Wrap in asyncio.to_thread() or switch to httpx.AsyncClient.",
+    "POST /api/uploads/receipt reads the whole file into memory before length check (DoS surface). Use UploadFile.file.read(chunk) loop with running total.",
+    "DELETE /api/files/{file_id} performs soft-delete in DB but never deletes the underlying object from Emergent storage — orphaned blobs accumulate. Add storage.delete_object().",
+    "Files endpoint does NOT log audit entries for upload/download/delete. Receipts are sensitive — recommend audit trail.",
+    "import-csv lacks max-rows guard; a 1M-row CSV will be loaded entirely + insert_many at once (memory + Mongo doc-size risk). Add row cap (e.g., 5000) and chunked insert.",
+    "create_transaction does not validate recurring_interval against {weekly, monthly, quarterly, yearly} — any string is accepted and stored.",
+    "decode_token in /api/files/{file_id} is called without try/except — invalid tokens may surface as 500 instead of 401."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration2.py (new — 15 tests covering all iteration-2 features)"
+  ],
+  "success_rate": {"backend": "100% (15/15 new tests; 30/30 iteration-1 tests still passing per prior report)", "frontend": "100% (Vendors page, sidebar nav, CSV import button, recurring checkbox+interval+ends-on, attach-receipt UI, receipt View button, ↻ marker — all present and wired)"},
+  "test_credentials": "sarah@demo.com / demo1234 (org_admin, Acme Studios). Viewer accounts created via /api/members and reused across tests.",
+  "seed_data_creation": "Test created several TEST_-prefixed transactions, vendors and one viewer member. CSV import inserted 3 TEST_csv_* transactions plus a few from viewer-skip test (0 inserted). Two PNG + one PDF receipt uploaded; one soft-deleted as part of detach test.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All iteration-2 features are working end-to-end. New backend tests live at /app/backend/tests/test_iteration2.py; existing /app/backend/tests/backend_test.py covers iteration 1. Run with: REACT_APP_BACKEND_URL=<url> python -m pytest backend/tests/ -v. Object storage uses sync requests in async handlers — flag if performance issues arise. Recurring intervals are not validated against an enum; UI restricts to weekly/monthly/quarterly/yearly but API accepts any string.",
+  "rca_of_the_issue": "No bugs reproduced this iteration. All four new features (file upload to Emergent storage, CSV import with role-aware skipping, recurring with end_date, dedicated Vendors page) work as specified."
+}

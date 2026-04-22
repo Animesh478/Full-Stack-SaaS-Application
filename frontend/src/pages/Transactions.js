@@ -1,12 +1,22 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Plus, Trash2, Filter, X, Loader2, TrendingUp, TrendingDown, Download } from "lucide-react";
-import { api, formatMoney } from "@/lib/api";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Plus, Trash2, Filter, X, Loader2, TrendingUp, TrendingDown,
+  Upload, FileText, Image as ImageIcon, Paperclip, Eye, Download
+} from "lucide-react";
+import { api, API_BASE, formatMoney } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { PAYMENT_METHODS } from "@/lib/constants";
 import { toast } from "sonner";
 
 const ROLE_CAN_EXPENSE = ["org_admin", "expense_manager", "accounts_manager"];
 const ROLE_CAN_INCOME = ["org_admin", "income_manager", "accounts_manager"];
+
+const RECURRING_INTERVALS = [
+  { value: "weekly", label: "Weekly" },
+  { value: "monthly", label: "Monthly" },
+  { value: "quarterly", label: "Quarterly" },
+  { value: "yearly", label: "Yearly" },
+];
 
 export default function Transactions() {
   const { user } = useAuth();
@@ -18,6 +28,13 @@ export default function Transactions() {
   const [creating, setCreating] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [previewFileId, setPreviewFileId] = useState(null);
+  const [previewBlobUrl, setPreviewBlobUrl] = useState(null);
+  const [previewMeta, setPreviewMeta] = useState(null);
+  const fileInputRef = useRef(null);
+  const csvInputRef = useRef(null);
 
   const [filters, setFilters] = useState({
     type: "", category_id: "", cost_center_id: "", payment_method: "", date_from: "", date_to: "",
@@ -33,6 +50,10 @@ export default function Transactions() {
     payment_method: "bank_transfer",
     note: "",
     recurring: false,
+    recurring_interval: "monthly",
+    recurring_end_date: "",
+    receipt_file_id: null,
+    receipt_filename: null,
   };
   const [form, setForm] = useState(emptyForm);
 
@@ -57,6 +78,10 @@ export default function Transactions() {
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
+  useEffect(() => {
+    return () => { if (previewBlobUrl) URL.revokeObjectURL(previewBlobUrl); };
+  }, [previewBlobUrl]);
+
   const applyFilters = () => load();
   const resetFilters = () => {
     setFilters({ type: "", category_id: "", cost_center_id: "", payment_method: "", date_from: "", date_to: "" });
@@ -71,6 +96,38 @@ export default function Transactions() {
   const canCreate = (form.type === "expense" && ROLE_CAN_EXPENSE.includes(user?.role)) ||
     (form.type === "income" && ROLE_CAN_INCOME.includes(user?.role));
 
+  const uploadReceipt = async (file) => {
+    if (!file) return;
+    const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf"];
+    if (!allowed.includes(file.type)) {
+      toast.error("Only JPG, PNG, WEBP, GIF, or PDF files allowed");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("Max 10 MB");
+      return;
+    }
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await api.post("/uploads/receipt", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setForm((f) => ({ ...f, receipt_file_id: r.data.id, receipt_filename: r.data.original_filename }));
+      toast.success("Receipt attached");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const clearAttachedReceipt = () => {
+    setForm((f) => ({ ...f, receipt_file_id: null, receipt_filename: null }));
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     if (!canCreate) { toast.error("You lack permission for this transaction type"); return; }
@@ -79,9 +136,12 @@ export default function Transactions() {
       await api.post("/transactions", {
         ...form,
         amount: parseFloat(form.amount),
+        recurring_end_date: form.recurring ? (form.recurring_end_date || null) : null,
+        recurring_interval: form.recurring ? form.recurring_interval : null,
       });
       toast.success("Transaction added");
       setForm(emptyForm);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       setShowForm(false);
       load();
     } catch (err) {
@@ -102,6 +162,60 @@ export default function Transactions() {
     }
   };
 
+  const openReceiptPreview = async (fileId, filename) => {
+    setPreviewFileId(fileId);
+    setPreviewMeta({ filename });
+    try {
+      const token = localStorage.getItem("finora_token");
+      const resp = await fetch(`${API_BASE}/files/${fileId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) throw new Error("Failed");
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      setPreviewBlobUrl(url);
+      setPreviewMeta({ filename, contentType: blob.type, url });
+    } catch {
+      toast.error("Could not load receipt");
+      setPreviewFileId(null);
+    }
+  };
+
+  const closePreview = () => {
+    if (previewBlobUrl) URL.revokeObjectURL(previewBlobUrl);
+    setPreviewBlobUrl(null);
+    setPreviewFileId(null);
+    setPreviewMeta(null);
+  };
+
+  const importCsv = async (file) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      toast.error("Please select a .csv file");
+      return;
+    }
+    setImporting(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await api.post("/transactions/import-csv", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      const { inserted, skipped } = r.data;
+      if (inserted > 0) {
+        toast.success(`${inserted} transactions imported${skipped ? `, ${skipped} skipped` : ""}`);
+      } else {
+        toast.error("No rows imported. Check CSV format.");
+      }
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Import failed");
+    } finally {
+      setImporting(false);
+      if (csvInputRef.current) csvInputRef.current.value = "";
+    }
+  };
+
   const totalIncome = txs.filter(t => t.type === "income").reduce((s, t) => s + t.amount, 0);
   const totalExpense = txs.filter(t => t.type === "expense").reduce((s, t) => s + t.amount, 0);
 
@@ -112,7 +226,23 @@ export default function Transactions() {
           <div className="overline">Ledger</div>
           <h2 className="font-display text-2xl sm:text-3xl tracking-tight">Transactions</h2>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            ref={csvInputRef}
+            onChange={(e) => importCsv(e.target.files?.[0])}
+            className="hidden"
+            data-testid="csv-file-input"
+          />
+          <button
+            onClick={() => csvInputRef.current?.click()}
+            disabled={importing}
+            data-testid="csv-import-btn"
+            className="flex items-center gap-2 border border-[#1F2924] bg-transparent text-[#F8FAFC] hover:border-[#10B981] disabled:opacity-60 px-3 py-2 rounded-lg text-sm transition-colors"
+          >
+            {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} CSV Import
+          </button>
           <button
             onClick={() => setShowFilters((s) => !s)}
             data-testid="transactions-toggle-filters"
@@ -206,10 +336,58 @@ export default function Transactions() {
               {PAYMENT_METHODS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
             </select>
             <input placeholder="Note (optional)" value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} data-testid="form-note" className="finora-input rounded-lg px-3 py-2.5 text-sm md:col-span-2" />
-            <label className="flex items-center gap-2 text-sm text-[#94A3B8] md:col-span-2">
-              <input type="checkbox" checked={form.recurring} onChange={(e) => setForm({ ...form, recurring: e.target.checked })} className="accent-[#10B981]" />
-              Recurring transaction
-            </label>
+
+            <div className="md:col-span-3 border-t border-[#1F2924] pt-3 mt-1">
+              <label className="flex items-center gap-2 text-sm text-[#94A3B8]">
+                <input type="checkbox" checked={form.recurring} onChange={(e) => setForm({ ...form, recurring: e.target.checked })} data-testid="form-recurring" className="accent-[#10B981]" />
+                <span>Recurring transaction</span>
+              </label>
+              {form.recurring && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
+                  <div>
+                    <label className="overline block mb-1">Interval</label>
+                    <select value={form.recurring_interval} onChange={(e) => setForm({ ...form, recurring_interval: e.target.value })} data-testid="form-recurring-interval" className="finora-input rounded-lg px-3 py-2.5 text-sm w-full">
+                      {RECURRING_INTERVALS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="overline block mb-1">Ends on (optional)</label>
+                    <input type="date" value={form.recurring_end_date} onChange={(e) => setForm({ ...form, recurring_end_date: e.target.value })} data-testid="form-recurring-end" className="finora-input rounded-lg px-3 py-2.5 text-sm w-full" />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="md:col-span-3">
+              <label className="overline block mb-1.5">Attach receipt (image or PDF)</label>
+              <input
+                type="file"
+                ref={fileInputRef}
+                accept="image/jpeg,image/png,image/webp,image/gif,application/pdf"
+                onChange={(e) => uploadReceipt(e.target.files?.[0])}
+                className="hidden"
+                data-testid="form-receipt-input"
+              />
+              {form.receipt_file_id ? (
+                <div className="flex items-center gap-2 p-3 rounded-lg border border-[#10B981]/30 bg-[#10B981]/5" data-testid="form-receipt-attached">
+                  <Paperclip className="w-4 h-4 text-[#10B981]" />
+                  <span className="text-sm flex-1 truncate">{form.receipt_filename}</span>
+                  <button type="button" onClick={clearAttachedReceipt} className="text-xs text-[#EF4444] hover:underline">Remove</button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading}
+                  data-testid="form-receipt-upload-btn"
+                  className="w-full flex items-center justify-center gap-2 border border-dashed border-[#1F2924] hover:border-[#10B981] hover:bg-[#10B981]/5 disabled:opacity-60 py-3 rounded-lg text-sm text-[#94A3B8] transition-colors"
+                >
+                  {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  {uploading ? "Uploading…" : "Click to upload receipt (JPG/PNG/PDF, max 10 MB)"}
+                </button>
+              )}
+            </div>
+
             <button type="submit" disabled={creating} data-testid="form-submit" className="flex items-center justify-center gap-2 bg-[#10B981] text-[#090C0A] hover:bg-[#34D399] disabled:opacity-60 px-4 py-2.5 rounded-lg text-sm font-medium md:col-span-1">
               {creating && <Loader2 className="w-4 h-4 animate-spin" />} Save transaction
             </button>
@@ -233,6 +411,7 @@ export default function Transactions() {
                   <th className="px-4 py-3 overline">Cost Center</th>
                   <th className="px-4 py-3 overline">Vendor</th>
                   <th className="px-4 py-3 overline">Method</th>
+                  <th className="px-4 py-3 overline">Receipt</th>
                   <th className="px-4 py-3 overline text-right">Amount</th>
                   <th className="px-4 py-3 overline"></th>
                 </tr>
@@ -240,7 +419,10 @@ export default function Transactions() {
               <tbody>
                 {txs.map((t) => (
                   <tr key={t.id} className="border-b border-[#1F2924] last:border-0 hover:bg-white/[0.02] transition-colors" data-testid={`tx-row-${t.id}`}>
-                    <td className="px-4 py-3 font-mono text-xs text-[#94A3B8]">{t.date}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-[#94A3B8] whitespace-nowrap">
+                      {t.date}
+                      {t.recurring && <div className="text-[9px] uppercase tracking-widest text-[#10B981] mt-0.5">↻ {t.recurring_interval || "recurring"}</div>}
+                    </td>
                     <td className="px-4 py-3">
                       <span className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full ${t.type === "income" ? "bg-[#10B981]/10 text-[#10B981]" : "bg-[#F59E0B]/10 text-[#F59E0B]"}`}>
                         {t.type === "income" ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
@@ -251,6 +433,20 @@ export default function Transactions() {
                     <td className="px-4 py-3 text-[#94A3B8]">{t.cost_center_name || "—"}</td>
                     <td className="px-4 py-3 text-[#94A3B8]">{t.vendor_name || "—"}</td>
                     <td className="px-4 py-3 text-xs font-mono uppercase text-[#94A3B8]">{(t.payment_method || "").replace("_", " ")}</td>
+                    <td className="px-4 py-3">
+                      {t.receipt_file_id ? (
+                        <button
+                          onClick={() => openReceiptPreview(t.receipt_file_id, t.receipt_filename)}
+                          data-testid={`tx-receipt-${t.id}`}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#10B981]/10 border border-[#10B981]/30 text-[#10B981] hover:bg-[#10B981]/20 text-xs"
+                        >
+                          <Paperclip className="w-3 h-3" />
+                          View
+                        </button>
+                      ) : (
+                        <span className="text-xs text-[#64748B]">—</span>
+                      )}
+                    </td>
                     <td className={`px-4 py-3 text-right font-mono ${t.type === "income" ? "text-[#10B981]" : "text-[#F59E0B]"}`}>
                       {t.type === "income" ? "+" : "-"}{formatMoney(t.amount)}
                     </td>
@@ -266,6 +462,54 @@ export default function Transactions() {
           </div>
         )}
       </div>
+
+      {previewFileId && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={closePreview}
+          data-testid="receipt-preview-overlay"
+        >
+          <div
+            className="finora-card max-w-3xl w-full max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3 border-b border-[#1F2924]">
+              <div className="flex items-center gap-2 min-w-0">
+                {(previewMeta?.contentType || "").includes("pdf") ? (
+                  <FileText className="w-4 h-4 text-[#10B981] flex-shrink-0" />
+                ) : (
+                  <ImageIcon className="w-4 h-4 text-[#10B981] flex-shrink-0" />
+                )}
+                <span className="text-sm truncate">{previewMeta?.filename}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {previewBlobUrl && (
+                  <a
+                    href={previewBlobUrl}
+                    download={previewMeta?.filename}
+                    data-testid="receipt-download"
+                    className="p-1.5 rounded text-[#94A3B8] hover:text-[#10B981] hover:bg-white/5"
+                  >
+                    <Download className="w-4 h-4" />
+                  </a>
+                )}
+                <button onClick={closePreview} data-testid="receipt-close" className="p-1.5 rounded text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/5">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto bg-[#0b100d] flex items-center justify-center p-4">
+              {!previewBlobUrl ? (
+                <Loader2 className="w-6 h-6 animate-spin text-[#10B981]" />
+              ) : (previewMeta?.contentType || "").includes("pdf") ? (
+                <iframe title={previewMeta?.filename} src={previewBlobUrl} className="w-full h-[75vh] rounded-lg bg-white" />
+              ) : (
+                <img src={previewBlobUrl} alt={previewMeta?.filename} className="max-w-full max-h-[75vh] rounded-lg" />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
