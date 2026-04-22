@@ -1290,6 +1290,7 @@ async def invite_member(
         "role": data.role,
         "job_title": data.job_title,
         "avatar_url": None,
+        "cost_center_ids": list(data.cost_center_ids or []),
         "status": "invited",
         "created_at": _now_iso(),
     }
@@ -1433,11 +1434,11 @@ async def _dashboard_snapshot(org_id: str, scope_ccs: Optional[List[str]] = None
     # Cost center breakdown current month
     cc_pipeline = [
         {
-            "$match": {
+            "$match": _scope({
                 "org_id": org_id,
                 "type": "expense",
                 "date": {"$gte": cur_start, "$lt": cur_end},
-            }
+            })
         },
         {
             "$group": {
