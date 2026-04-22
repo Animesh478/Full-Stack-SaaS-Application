@@ -1,0 +1,90 @@
+{
+  "theme": "dark",
+  "archetype": "4 (Swiss & High-Contrast / Premium Tech)",
+  "primary_color": "#10B981",
+  "color_palette": {
+    "background": "#090C0A",
+    "surface": "#111814",
+    "border": "#1F2924",
+    "primary": "#10B981",
+    "primary_hover": "#34D399",
+    "text_primary": "#F8FAFC",
+    "text_secondary": "#94A3B8",
+    "accent": "#A7F3D0"
+  },
+  "typography": {
+    "font_pairings": {
+      "heading": "Outfit, sans-serif",
+      "body": "Manrope, sans-serif",
+      "mono": "Space Mono, monospace"
+    },
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl tracking-tight font-light",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl tracking-tight",
+      "h3": "text-xl sm:text-2xl",
+      "h4": "text-lg sm:text-xl",
+      "body": "text-base leading-relaxed",
+      "overline": "text-xs uppercase tracking-[0.2em] font-mono text-[#94A3B8]"
+    }
+  },
+  "spacing_and_layout": {
+    "general": "Generous Spacing Philosophy: use p-6 or p-8 inside cards to avoid text collision.",
+    "dashboard_grid": "MODE B: THE CONTROL ROOM GRID. grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-4 or gap-6. Dense, strict hierarchy.",
+    "marketing_grid": "MODE A: THE TETRIS GRID. Wide gaps (gap-8 to gap-12), high asymmetry. Mix 3+ shapes."
+  },
+  "components": {
+    "cards": "Flat background (#111814), 1px subtle border (#1F2924), no soft shadow. Hover state: Slight lift (-translate-y-1), border changes to #10B981/50.",
+    "headers": "Crystal Glass: bg-[#090C0A]/60 backdrop-blur-xl border-b border-[#F8FAFC]/10.",
+    "buttons": "Primary: bg-[#10B981] text-[#090C0A] hover:bg-[#34D399] font-medium. Secondary: border border-[#1F2924] bg-transparent text-[#F8FAFC] hover:border-[#10B981].",
+    "ai_widget": "Floating panel. Glassmorphism: backdrop-blur-2xl bg-[#111814]/80 border border-[#10B981]/30 shadow-[0_0_30px_rgba(16,185,129,0.1)].",
+    "charts": "Shadcn/Recharts. Use #10B981 for primary data lines/bars. Use #1F2924 for grid lines. No fill or very subtle gradient fill for areas."
+  },
+  "media": {
+    "hero_image": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/c38baac5-bc9f-4b87-a411-936aa2ba33ad/images/4b812e143aeafd05ce47413b077295ebeb6e7011c9d3b1a288a60645224fa150.png",
+      "description": "High-end 3D abstract visualization of financial data flows.",
+      "category": "landing_page_hero"
+    },
+    "product_mockup": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/c38baac5-bc9f-4b87-a411-936aa2ba33ad/images/8b2fb34e389c3e22ab76d188040b37acb8366b6bff2c2b9598775cf9c7264083.png",
+      "description": "Premium dark mode credit card mockup floating in zero gravity.",
+      "category": "landing_page_feature"
+    },
+    "background_texture": {
+      "url": "https://images.pexels.com/photos/16708389/pexels-photo-16708389.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Moody vertical green lines abstract background for sections.",
+      "category": "marketing_background"
+    },
+    "team_meeting": {
+      "url": "https://images.pexels.com/photos/8134173/pexels-photo-8134173.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Collaborative business meeting with professionals in dark office.",
+      "category": "about_team_section"
+    },
+    "user_avatars": [
+      "https://images.unsplash.com/photo-1551438632-cacd75df629f?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NDh8MHwxfHNlYXJjaHwyfHxwcm9mZXNzaW9uYWwlMjBwcm9maWxlJTIwcG9ydHJhaXQlMjBkYXJrfGVufDB8fHx8MTc3Njg3NTMwN3ww&ixlib=rb-4.1.0&q=85",
+      "https://images.unsplash.com/photo-1674572392130-1d36223d9673?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NDh8MHwxfHNlYXJjaHw0fHxwcm9mZXNzaW9uYWwlMjBwcm9maWxlJTIwcG9ydHJhaXQlMjBkYXJrfGVufDB8fHx8MTc3Njg3NTMwN3ww&ixlib=rb-4.1.0&q=85"
+    ]
+  },
+  "icons": {
+    "library": "@phosphor-icons/react",
+    "weight": "duotone for marketing pages, regular for dashboard apps"
+  },
+  "motion": {
+    "transitions": "Use specific properties (e.g., transition: transform 0.2s ease, opacity 0.2s ease). No 'transition-all'.",
+    "hover_effects": "Slight lift (-translate-y-1), subtle border glow for interactive cards.",
+    "accessibility": "Must respect prefers-reduced-motion."
+  },
+  "testing": {
+    "rules": "All interactive and key informational elements MUST include a data-testid attribute. Use kebab-case, role-based names (e.g., data-testid='login-submit-button')."
+  },
+  "instructions_to_main_agent": [
+    "Strictly follow the Dark Mode only requirement. Do NOT implement light mode toggles.",
+    "Use pure HTML + Tailwind for marketing page layouts. Use highly customized Shadcn components for the dashboard.",
+    "Implement the AI Assistant as a floating glassmorphism widget (backdrop-blur-2xl) in the bottom right corner.",
+    "For the charts, use Shadcn/Recharts. Style them with the provided #10B981 primary color.",
+    "Do NOT use 'Inter' font anywhere. Install and use 'Outfit' for headings, 'Manrope' for body, and 'Space Mono' for overlines/labels.",
+    "Sponsor logos on the landing page should use Lucide/Phosphor abstract icons (e.g., Hexagon, Triangle, Circle) styled as SVG logos to maintain the crisp tech look since no clear logo images were provided.",
+    "Ensure all components have data-testid attributes for testing.",
+    "Use Javascript (.js/.jsx), do NOT use TypeScript (.tsx)."
+  ]
+}
