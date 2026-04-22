@@ -118,11 +118,11 @@ export default function AiAssistant({ embedded = false }) {
             <div>
               <div className="overline mb-2">Suggested Prompts</div>
               <div className="space-y-2">
-                {suggested.slice(0, 6).map((p) => (
+                {suggested.slice(0, 6).map((p, idx) => (
                   <button
                     key={p}
                     onClick={() => send(p)}
-                    data-testid={`ai-prompt-${p.substring(0, 15).replace(/\s+/g, "-").toLowerCase()}`}
+                    data-testid={`suggested-prompt-${idx}`}
                     className="w-full text-left text-sm px-3 py-2.5 rounded-lg border border-[#1F2924]
                       bg-[#111814] text-[#F8FAFC] hover:border-[#10B981]/50 hover:bg-[#10B981]/5
                       transition-colors flex items-center justify-between group"

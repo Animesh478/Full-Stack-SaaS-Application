@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import PlainTextResponse
 from motor.motor_asyncio import AsyncIOMotorClient
 from starlette.middleware.cors import CORSMiddleware
 
@@ -766,10 +766,16 @@ async def _dashboard_snapshot(org_id: str) -> Dict[str, Any]:
         for r in cc_rows
     ]
 
-    # 6-month trend
+    # 6-month trend — proper month decrement
     trend: List[Dict[str, Any]] = []
+    base = now.replace(day=1)
     for i in range(5, -1, -1):
-        month_date = (now.replace(day=1) - timedelta(days=30 * i)).replace(day=1)
+        year = base.year
+        month = base.month - i
+        while month <= 0:
+            month += 12
+            year -= 1
+        month_date = base.replace(year=year, month=month, day=1)
         s, e = _month_range(month_date)
         totals = await _sum({"org_id": org_id, "date": {"$gte": s, "$lt": e}})
         trend.append(
@@ -933,10 +939,10 @@ async def export_transactions_csv(current=Depends(require_permission("export")))
             row.append(v)
         lines.append(",".join(row))
     csv_text = "\n".join(lines)
-    return JSONResponse(
+    return PlainTextResponse(
         content=csv_text,
+        media_type="text/csv",
         headers={
-            "Content-Type": "text/csv",
             "Content-Disposition": "attachment; filename=finora-transactions.csv",
         },
     )
