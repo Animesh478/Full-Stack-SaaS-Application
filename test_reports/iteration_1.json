@@ -1,0 +1,51 @@
+{
+  "summary": "Finora MVP comprehensive testing iteration 1. Backend: 30/30 pytest tests passing after a single fix (signup endpoint Mongo _id ObjectId leak). All API surfaces validated: auth, RBAC for all 6 roles, dashboard, transactions CRUD with filters, categories approval flow, cost-centers, vendors, budgets, members invite/role/delete, notifications, audit-logs RBAC, AI chat with Gemini 3 Pro, billing upgrade/downgrade, CSV reports. Frontend: landing page renders with Sign in / Start free CTAs, login with sarah@demo.com works, dashboard shows 5 KPI cards + 4 charts with seeded data, all 12 sidebar nav links navigate correctly (dashboard, transactions, budgets, cost-centers, categories, reports, ai, team, notifications, audit-logs, profile, billing), AI floating widget opens.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/dashboard/overview", "issue": "6-month trend uses timedelta(days=30) arithmetic which produces duplicate month labels ('Jan, Jan' shown in Income vs Expense chart) and may skip months in shorter months. Use proper month subtraction (e.g., relativedelta or manual year/month decrement)."},
+      {"endpoint": "GET /api/reports/transactions.csv", "issue": "Returns CSV wrapped as a JSON string via JSONResponse (response is JSON-encoded). Should use PlainTextResponse or Response with media_type='text/csv' so browsers download a clean .csv. Currently the file content has surrounding quotes and escaped newlines."},
+      {"endpoint": "POST /api/auth/signup", "issue": "Pydantic EmailStr rejects emails on reserved TLDs like .test (RFC 6761). Acceptable, but worth noting for QA."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Browser tab title", "issue": "Title shows 'Emergent | Fullstack App' instead of 'Finora'. Update public/index.html <title>.", "selector": "<title>", "priority": "LOW"},
+      {"component": "AI Assistant floating widget", "issue": "After clicking the FAB, suggested-prompt-* data-testid elements were not found in the DOM (count=0). Either testids missing on prompt buttons or prompts aren't fetched/rendered immediately. Navigation to /app/ai page itself works.", "selector": "[data-testid^='suggested-prompt-']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard - Income vs Expense bar chart", "issues": ["X-axis labels duplicate 'Jan' due to backend trend calculation bug; visually confusing"]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(MEDIUM) Fix 6-month trend logic in server.py _dashboard_snapshot — replace timedelta(days=30*i) with proper month decrement so trend shows 6 distinct consecutive months.",
+    "(LOW) Add data-testid attributes to AI suggested prompt buttons (e.g., suggested-prompt-0, suggested-prompt-1...) so QA can drive AI flow.",
+    "(LOW) Update <title> in /app/frontend/public/index.html to 'Finora — Financial Clarity for Small Businesses'.",
+    "(LOW) Return CSV via PlainTextResponse instead of JSONResponse for /api/reports/transactions.csv so the file downloads cleanly."
+  ],
+  "critical_code_review_comments": [
+    "server.py is ~960 lines — could be split into routers (auth, transactions, budgets, ai, billing) for maintainability.",
+    "Signup originally returned the raw inserted user_doc which contained Mongo's auto-added _id (ObjectId) — caused 500 PydanticSerializationError. Fixed by stripping _id before constructing AuthResponse.",
+    "Trend computation in _dashboard_snapshot uses fragile timedelta(days=30) — should use dateutil.relativedelta or manual month decrement.",
+    "_maybe_budget_alert hardcodes '-31' as month end which is incorrect for Feb/30-day months; safer to use next-month boundary like _month_range does.",
+    "Several non-admin write endpoints (cost-centers, budgets) require_permission('*') (org_admin only). Spec says accounts_manager could plausibly manage budgets too — review desired RBAC matrix.",
+    "load_dotenv timing is correct (before importing auth which reads JWT_SECRET at module import). Good."
+  ],
+  "updated_files": [
+    "/app/backend/server.py (fixed signup _id ObjectId leak)",
+    "/app/backend/tests/backend_test.py (created comprehensive pytest suite, 30 tests)",
+    "/app/backend/tests/__init__.py"
+  ],
+  "success_rate": {"backend": "100% (30/30)", "frontend": "~95% (12/12 nav, login, dashboard render, charts, KPIs all working; AI suggested-prompt testids missing)"},
+  "test_credentials": "sarah@demo.com / demo1234 (org_admin of Acme Studios). New invited members receive temp_password in invite response.",
+  "seed_data_creation": "Created several TEST_-prefixed orgs/users via signup and invite-member flows during testing (cleaned up where possible). New signups always auto-seed 12 categories, 5 cost centers, 16 vendors, 200+ transactions, current+prev budgets, 3 notifications.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend pytest at /app/backend/tests/backend_test.py covers all endpoints + RBAC for all 6 roles. Use sarah@demo.com / demo1234. Note: emails ending in .test TLD are rejected by Pydantic EmailStr — use .com domains in tests. The ObjectId leak on signup was fixed; if regression appears, check that user_doc/org_doc strip _id before AuthResponse construction.",
+  "rca_of_the_issue": "Signup 500 root cause: server.py POST /auth/signup did `await db.users.insert_one(user_doc)` which mutates user_doc by inserting a Mongo-generated ObjectId at key '_id'. The dict was then passed to AuthResponse(user=user_public, organization=org_doc); pydantic could not serialize bson.ObjectId. Reproduction: POST /api/auth/signup with any valid email/org. Mitigation applied: pop '_id' from both user_public and org_public before returning. Verified by re-running TestAuth::test_signup_seeds_data which now passes."
+}
