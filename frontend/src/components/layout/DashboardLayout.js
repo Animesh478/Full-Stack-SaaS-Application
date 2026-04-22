@@ -3,7 +3,7 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, ArrowRightLeft, Wallet, Building2, Tags, Store,
   FileBarChart2, Sparkles, Users, Bell, Shield, User, CreditCard,
-  LogOut, ChevronRight, Leaf
+  LogOut, ChevronRight, Leaf, Briefcase
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import AiAssistant from "@/components/ai/AiAssistant";
@@ -19,6 +19,7 @@ const NAV = [
   { to: "/app/reports", label: "Reports", icon: FileBarChart2 },
   { to: "/app/ai", label: "AI Assistant", icon: Sparkles, highlight: true },
   { to: "/app/team", label: "Team", icon: Users },
+  { to: "/app/organization", label: "Organization", icon: Briefcase },
   { to: "/app/notifications", label: "Notifications", icon: Bell },
   { to: "/app/audit-logs", label: "Audit Logs", icon: Shield },
 ];

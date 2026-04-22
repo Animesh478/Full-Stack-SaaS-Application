@@ -80,7 +80,8 @@ async def seed_organization(db, org_id: str, admin_user_id: str, admin_name: str
                 "org_id": org_id,
                 "name": name,
                 "description": desc,
-                "head": admin_name,
+                "head_id": admin_user_id,
+                "head_name": admin_name,
                 "created_at": _iso(now),
             }
         )

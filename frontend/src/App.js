@@ -16,6 +16,7 @@ import CostCenters from "@/pages/CostCenters";
 import Categories from "@/pages/Categories";
 import Vendors from "@/pages/Vendors";
 import Reports from "@/pages/Reports";
+import Organization from "@/pages/Organization";
 import TeamMembers from "@/pages/TeamMembers";
 import Notifications from "@/pages/Notifications";
 import AuditLogs from "@/pages/AuditLogs";
@@ -55,6 +56,7 @@ export default function App() {
               <Route path="categories" element={<Categories />} />
               <Route path="vendors" element={<Vendors />} />
               <Route path="reports" element={<Reports />} />
+              <Route path="organization" element={<Organization />} />
               <Route path="ai" element={<AiAssistantPage />} />
               <Route path="team" element={<TeamMembers />} />
               <Route path="notifications" element={<Notifications />} />

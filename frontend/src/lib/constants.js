@@ -5,6 +5,7 @@ export const ROLE_LABELS = {
   expense_manager: "Expense Manager",
   income_manager: "Income Manager",
   accounts_manager: "Accounts Manager",
+  cost_center_admin: "Cost Center Admin",
 };
 
 export const ROLE_COLORS = {
@@ -14,6 +15,7 @@ export const ROLE_COLORS = {
   expense_manager: "text-[#F59E0B]",
   income_manager: "text-[#06B6D4]",
   accounts_manager: "text-[#3B82F6]",
+  cost_center_admin: "text-[#14B8A6]",
 };
 
 export const PAYMENT_METHODS = [
@@ -26,6 +28,7 @@ export const PAYMENT_METHODS = [
 
 export const ROLES = [
   { value: "org_admin", label: "Org Admin" },
+  { value: "cost_center_admin", label: "Cost Center Admin" },
   { value: "accounts_manager", label: "Accounts Manager" },
   { value: "expense_manager", label: "Expense Manager" },
   { value: "income_manager", label: "Income Manager" },

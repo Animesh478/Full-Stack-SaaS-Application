@@ -73,6 +73,14 @@ ROLE_PERMISSIONS = {
         "manage_vendor",
         "manage_category",
     },
+    "cost_center_admin": {
+        "read",
+        "manage_expense",
+        "manage_income",
+        "manage_vendor",
+        "manage_category",
+        "manage_cost_center_scoped",
+    },
 }
 
 ROLE_LABELS = {
@@ -82,6 +90,7 @@ ROLE_LABELS = {
     "expense_manager": "Expense Manager",
     "income_manager": "Income Manager",
     "accounts_manager": "Accounts Manager",
+    "cost_center_admin": "Cost Center Admin",
 }
 
 

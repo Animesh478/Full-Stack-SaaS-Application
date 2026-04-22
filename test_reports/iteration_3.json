@@ -1,0 +1,44 @@
+{
+  "summary": "Iteration 3 testing — 22 new pytest cases covering templates (CSV+XLSX), plan-gated bulk import, Gemini invoice OCR, tx GET/PATCH detail, organization GET/PATCH, budgets period_type (monthly/quarterly/yearly + actuals range), cost-center head_id resolution, cost_center_admin role scoping on list_transactions + create_transaction, and member cc_ids patch. 20/22 passed. Two backend bugs found: (1) POST /api/members does NOT persist cost_center_ids on invite — field is accepted by InviteMemberIn but never written to the user doc (line ~1284-1296 in server.py). (2) /api/dashboard/overview leaks ALL cost centers to cost_center_admin users — _dashboard_snapshot.cc_pipeline (line 1434-1441) does not apply the _scope() helper, so the cost_centers breakdown array ignores scope_ccs. Scoping on transactions list + budget query + categories breakdown + create/update RBAC IS working. Frontend spot-check on sarah@demo.com confirmed: Organization sidebar link + page with all 9 data-testid fields; Transactions page has invoice-scan-btn, template-dropdown-btn (CSV+XLSX items), csv-import-btn, and row click opens tx-detail-modal with tx-detail-edit that pre-fills form (amount 597.54 verified); Budgets page has quarterly & yearly selectors wired; Cost Centers page shows Head dropdown; Team page shows 'Cost Center Admin' role and 2CC scope badge for an invited CCA user.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/members", "issue": "cost_center_ids from InviteMemberIn is NOT persisted to the new user doc. Scoping only works after a follow-up PATCH /api/members/{id} with cost_center_ids. Affects first-time CCA login — they have empty scope and see nothing until admin patches them.", "priority": "HIGH"},
+      {"endpoint": "GET /api/dashboard/overview", "issue": "cost_centers breakdown is NOT scoped for cost_center_admin users — the cc_pipeline $match in _dashboard_snapshot() does not call _scope(), leaking all 5 cost-center totals to a CCA who should only see their assigned ones. Categories+budgets+income/expense totals ARE correctly scoped.", "priority": "HIGH"}
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Transactions form", "issues": ["Still uses native <input type='date'> for Date + Ends-on + Invoice date — iteration-2 item still open (design consistency vs shadcn Calendar)."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration3.py",
+    "/app/test_reports/pytest/iteration_3.xml"
+  ],
+  "action_items": [
+    "(HIGH) server.py invite_member — include cost_center_ids (and probably job_title already OK) from InviteMemberIn payload when building the user doc: doc['cost_center_ids'] = data.cost_center_ids or [].",
+    "(HIGH) server.py _dashboard_snapshot — wrap the cc_pipeline $match dict with _scope(...) exactly as category/sum pipelines do, so cost-center breakdown honours scope_ccs for cost_center_admin.",
+    "(LOW) Replace native date inputs with shadcn Calendar on transaction/budget forms for design parity."
+  ],
+  "critical_code_review_comments": [
+    "server.py is now 1667 lines — urgent split into routers/ submodules (organization, templates, imports, invoices, budgets, members, billing).",
+    "_dashboard_snapshot has manual scope re-application per pipeline (easy to miss — already missed on cc_pipeline). Extract a small helper like _scoped_match(base, scope_ccs) and use it uniformly.",
+    "invite_member silently drops cost_center_ids and job_title is also only set indirectly — model-to-dict construction should be data.model_dump() merged with server-side fields, not manual dict assembly.",
+    "extract-from-invoice: if put_object fails the receipt is silently skipped (only logged). Consider returning a warning flag in the response so UI can message the user.",
+    "_scope_cost_centers returns [] for CCA with no assigned ccs — downstream $in:[] correctly returns nothing, but this is the exact same symptom as 'not scoped' to a debugger. Add an explicit 'empty scope' notification/banner in the frontend.",
+    "Budgets POST accepts period='2026-Q1' and period_type='quarterly' but _period_range is called AFTER insert_one on the upsert path — verify upsert path also validates format (quick grep shows it does; OK)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration3.py (new — 22 tests for iteration 3 features)"
+  ],
+  "success_rate": {"backend": "91% (20/22 iteration-3 tests; prior iteration 1+2 suites still expected green)", "frontend": "100% spot-check of visible wiring — sidebar link, org page fields, tx detail modal+edit prefill, template CSV+XLSX items, budget period selectors, CCA role + scope badge all verified via Playwright."},
+  "test_credentials": "sarah@demo.com / demo1234 (org_admin, Acme Studios). CCA user auto-invited per run as cca_<hex>@finora-test.com.",
+  "seed_data_creation": "TEST_it3_csv_1/2, TEST_it3_xlsx_1, TEST_it3_detail, TEST_cc_* cost centers, one quarterly + one yearly 2026 budget on cost_centers[0], one cca_<hex>@finora-test.com user, one viewer from prior run reused if present.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Run:  REACT_APP_BACKEND_URL=<url> python -m pytest backend/tests/test_iteration3.py -v . Two HIGH-priority bugs need fix then re-run TestCostCenterAdminScope::test_member_record_has_cc_ids and ::test_dashboard_scoped. Invoice-OCR test (test_pro_plan_extract_success) calls Gemini 3 Pro via emergentintegrations and takes ~10-15s — keep the 90s timeout. The admin demo org toggles between pro/free during the 'gating' tests; the autouse ensure_pro_plan fixture restores pro at module teardown. Note: /app/organization stats card labels are plural ('Members', 'Cost Centers', 'Transactions') — my text-search check was case/whitespace sensitive; UI is fine (visible in screenshot).",
+  "rca_of_the_issue": "Bug 1 (invite drops cc_ids): invite_member manually constructs the user doc field-by-field from data (email, full_name, role, job_title) and omits cost_center_ids even though InviteMemberIn exposes it. Fix: add `\"cost_center_ids\": data.cost_center_ids or []` to the doc dict. Bug 2 (dashboard cc leak): _dashboard_snapshot defines a local _scope() helper and applies it to totals + category pipeline + budgets query, but the cost-center breakdown pipeline passes a raw $match dict (lines 1434-1441) — forgot to wrap. Fix: change `\"$match\": { ... }` to `\"$match\": _scope({ ... })` identical to the category pipeline above it."
+}

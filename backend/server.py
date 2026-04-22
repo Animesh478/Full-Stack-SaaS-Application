@@ -21,7 +21,7 @@ from starlette.middleware.cors import CORSMiddleware
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
-from ai_service import ask_finora_ai  # noqa: E402
+from ai_service import ask_finora_ai, extract_invoice_details  # noqa: E402
 from auth import (  # noqa: E402
     ROLE_LABELS,
     create_access_token,
@@ -41,10 +41,12 @@ from models import (  # noqa: E402
     ForgotPasswordIn,
     InviteMemberIn,
     LoginIn,
+    OrganizationUpdateIn,
     ProfileUpdateIn,
     ResetPasswordIn,
     SignupIn,
     TransactionIn,
+    TransactionUpdateIn,
     UpdateMemberIn,
     VendorIn,
 )
@@ -115,6 +117,42 @@ async def _get_user(user_id: str) -> Optional[dict]:
 
 async def _get_org(org_id: str) -> Optional[dict]:
     return await db.organizations.find_one({"id": org_id}, {"_id": 0})
+
+
+async def _scope_cost_centers(current: dict) -> Optional[List[str]]:
+    """Return list of cost_center_ids to scope queries to, or None for no scope."""
+    if current["role"] != "cost_center_admin":
+        return None
+    user = await _get_user(current["user_id"])
+    return user.get("cost_center_ids") or []
+
+
+def _period_range(period: str, period_type: str) -> tuple[str, str]:
+    """Convert a period string + type to inclusive [start_date, end_date_exclusive]."""
+    if period_type == "monthly":
+        year, month = map(int, period.split("-"))
+        start = f"{year:04d}-{month:02d}-01"
+        if month == 12:
+            end = f"{year + 1:04d}-01-01"
+        else:
+            end = f"{year:04d}-{month + 1:02d}-01"
+        return start, end
+    if period_type == "quarterly":
+        # "2026-Q1"
+        year_s, q = period.split("-Q")
+        year, q = int(year_s), int(q)
+        start_month = (q - 1) * 3 + 1
+        end_month = start_month + 3
+        start = f"{year:04d}-{start_month:02d}-01"
+        if end_month > 12:
+            end = f"{year + 1:04d}-01-01"
+        else:
+            end = f"{year:04d}-{end_month:02d}-01"
+        return start, end
+    if period_type == "yearly":
+        year = int(period)
+        return f"{year:04d}-01-01", f"{year + 1:04d}-01-01"
+    raise ValueError(f"Invalid period_type: {period_type}")
 
 
 # ---------- Health ----------
@@ -236,6 +274,39 @@ async def update_profile(data: ProfileUpdateIn, current=Depends(get_current_user
     return await _get_user(current["user_id"])
 
 
+@api.get("/organization")
+async def get_organization(current=Depends(get_current_user)):
+    org = await _get_org(current["org_id"])
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    # stats
+    member_count = await db.users.count_documents({"org_id": current["org_id"]})
+    cc_count = await db.cost_centers.count_documents({"org_id": current["org_id"]})
+    tx_count = await db.transactions.count_documents({"org_id": current["org_id"]})
+    org["stats"] = {"members": member_count, "cost_centers": cc_count, "transactions": tx_count}
+    return org
+
+
+@api.patch("/organization")
+async def update_organization(
+    data: OrganizationUpdateIn, current=Depends(require_permission("*"))
+):
+    update = {k: v for k, v in data.model_dump(exclude_unset=True).items() if v is not None}
+    if update:
+        await db.organizations.update_one({"id": current["org_id"]}, {"$set": update})
+        user = await _get_user(current["user_id"])
+        await _log_audit(
+            current["org_id"],
+            current["user_id"],
+            user["full_name"],
+            "updated",
+            "organization",
+            current["org_id"],
+            ", ".join(update.keys()),
+        )
+    return await _get_org(current["org_id"])
+
+
 # ---------- Categories ----------
 @api.get("/categories")
 async def list_categories(current=Depends(get_current_user)):
@@ -320,16 +391,44 @@ async def list_cost_centers(current=Depends(get_current_user)):
 async def create_cost_center(
     data: CostCenterIn, current=Depends(require_permission("*"))
 ):
+    head_name = None
+    if data.head_id:
+        head_user = await db.users.find_one(
+            {"id": data.head_id, "org_id": current["org_id"]},
+            {"_id": 0, "full_name": 1},
+        )
+        if head_user:
+            head_name = head_user.get("full_name")
     doc = {
         "id": _uid(),
         "org_id": current["org_id"],
         "name": data.name,
         "description": data.description,
-        "head": data.head,
+        "head_id": data.head_id,
+        "head_name": head_name,
         "created_at": _now_iso(),
     }
     await db.cost_centers.insert_one(doc)
     doc.pop("_id", None)
+    return doc
+
+
+@api.patch("/cost-centers/{cc_id}")
+async def update_cost_center(
+    cc_id: str, data: CostCenterIn, current=Depends(require_permission("*"))
+):
+    update = {"name": data.name, "description": data.description, "head_id": data.head_id}
+    if data.head_id:
+        head_user = await db.users.find_one(
+            {"id": data.head_id, "org_id": current["org_id"]}, {"_id": 0, "full_name": 1}
+        )
+        update["head_name"] = head_user.get("full_name") if head_user else None
+    else:
+        update["head_name"] = None
+    await db.cost_centers.update_one(
+        {"id": cc_id, "org_id": current["org_id"]}, {"$set": update}
+    )
+    doc = await db.cost_centers.find_one({"id": cc_id}, {"_id": 0})
     return doc
 
 
@@ -405,6 +504,12 @@ async def list_transactions(
             q["date"]["$gte"] = date_from
         if date_to:
             q["date"]["$lte"] = date_to
+    # Cost center admin scope
+    scope_ccs = await _scope_cost_centers(current)
+    if scope_ccs is not None:
+        if cost_center_id and cost_center_id not in scope_ccs:
+            return []
+        q["cost_center_id"] = {"$in": scope_ccs} if not cost_center_id else cost_center_id
     items = (
         await db.transactions.find(q, {"_id": 0})
         .sort("date", -1)
@@ -417,6 +522,14 @@ async def list_transactions(
 async def create_transaction(data: TransactionIn, current=Depends(get_current_user)):
     if not has_permission(current["role"], _tx_permission(data.type)):
         raise HTTPException(status_code=403, detail="Not allowed for your role")
+    # Cost center admin scope enforcement
+    scope_ccs = await _scope_cost_centers(current)
+    if scope_ccs is not None:
+        if not data.cost_center_id or data.cost_center_id not in scope_ccs:
+            raise HTTPException(
+                status_code=403,
+                detail="Cost Center Admin can only create transactions in their assigned cost centers",
+            )
     user = await _get_user(current["user_id"])
 
     cat = None
@@ -488,6 +601,9 @@ async def delete_transaction(tx_id: str, current=Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Transaction not found")
     if not has_permission(current["role"], _tx_permission(tx["type"])):
         raise HTTPException(status_code=403, detail="Not allowed for your role")
+    scope_ccs = await _scope_cost_centers(current)
+    if scope_ccs is not None and tx.get("cost_center_id") not in scope_ccs:
+        raise HTTPException(status_code=403, detail="Out of scope for your cost center")
     await db.transactions.delete_one({"id": tx_id})
     user = await _get_user(current["user_id"])
     await _log_audit(
@@ -499,6 +615,95 @@ async def delete_transaction(tx_id: str, current=Depends(get_current_user)):
         tx_id,
     )
     return {"ok": True}
+
+
+@api.get("/transactions/{tx_id}")
+async def get_transaction(tx_id: str, current=Depends(get_current_user)):
+    tx = await db.transactions.find_one(
+        {"id": tx_id, "org_id": current["org_id"]}, {"_id": 0}
+    )
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    scope_ccs = await _scope_cost_centers(current)
+    if scope_ccs is not None and tx.get("cost_center_id") not in scope_ccs:
+        raise HTTPException(status_code=403, detail="Out of scope")
+    return tx
+
+
+@api.patch("/transactions/{tx_id}")
+async def update_transaction(
+    tx_id: str, data: TransactionUpdateIn, current=Depends(get_current_user)
+):
+    tx = await db.transactions.find_one({"id": tx_id, "org_id": current["org_id"]})
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    new_type = data.type or tx["type"]
+    if not has_permission(current["role"], _tx_permission(new_type)):
+        raise HTTPException(status_code=403, detail="Not allowed for your role")
+
+    scope_ccs = await _scope_cost_centers(current)
+    if scope_ccs is not None:
+        if tx.get("cost_center_id") not in scope_ccs:
+            raise HTTPException(status_code=403, detail="Out of scope")
+        target_cc = data.cost_center_id if data.cost_center_id is not None else tx.get("cost_center_id")
+        if target_cc not in scope_ccs:
+            raise HTTPException(status_code=403, detail="Target cost center out of scope")
+
+    update: Dict[str, Any] = {}
+    fields = data.model_dump(exclude_unset=True)
+    for k, v in fields.items():
+        update[k] = v
+    if "amount" in update:
+        update["amount"] = float(update["amount"])
+
+    # Resolve names for FK changes
+    if "category_id" in update:
+        if update["category_id"]:
+            cat = await db.categories.find_one(
+                {"id": update["category_id"], "org_id": current["org_id"]}, {"_id": 0}
+            )
+            update["category_name"] = cat["name"] if cat else None
+        else:
+            update["category_name"] = None
+    if "cost_center_id" in update:
+        if update["cost_center_id"]:
+            cc = await db.cost_centers.find_one(
+                {"id": update["cost_center_id"], "org_id": current["org_id"]}, {"_id": 0}
+            )
+            update["cost_center_name"] = cc["name"] if cc else None
+        else:
+            update["cost_center_name"] = None
+    if "vendor_id" in update:
+        if update["vendor_id"]:
+            vendor = await db.vendors.find_one(
+                {"id": update["vendor_id"], "org_id": current["org_id"]}, {"_id": 0}
+            )
+            update["vendor_name"] = vendor["name"] if vendor else None
+        else:
+            update["vendor_name"] = None
+    if "receipt_file_id" in update:
+        if update["receipt_file_id"]:
+            f = await db.files.find_one(
+                {"id": update["receipt_file_id"], "org_id": current["org_id"], "is_deleted": False},
+                {"_id": 0},
+            )
+            update["receipt_filename"] = f["original_filename"] if f else None
+        else:
+            update["receipt_filename"] = None
+
+    await db.transactions.update_one({"id": tx_id}, {"$set": update})
+    user = await _get_user(current["user_id"])
+    await _log_audit(
+        current["org_id"],
+        current["user_id"],
+        user["full_name"],
+        "updated",
+        "transaction",
+        tx_id,
+        ", ".join(f"{k}={v}" for k, v in update.items() if k in ("amount", "type", "date")),
+    )
+    new_doc = await db.transactions.find_one({"id": tx_id}, {"_id": 0})
+    return new_doc
 
 
 # ---------- File Uploads ----------
@@ -593,27 +798,139 @@ async def delete_file(file_id: str, current=Depends(get_current_user)):
     return {"ok": True}
 
 
-# ---------- CSV Bulk Import ----------
+# ---------- CSV/XLSX Templates ----------
+TEMPLATE_COLUMNS = ["date", "type", "amount", "category", "cost_center", "vendor", "payment_method", "note"]
+TEMPLATE_SAMPLE = [
+    ["2026-02-10", "expense", "250.00", "Software & SaaS", "Engineering", "Slack Technologies", "credit_card", "Monthly team plan"],
+    ["2026-02-12", "expense", "1200.00", "Marketing & Ads", "Marketing", "Meta Ads", "bank_transfer", "Lead campaign"],
+    ["2026-02-15", "income", "5000.00", "Consulting", "Sales", "ACME Corp", "wire", "Retainer Feb"],
+]
+
+
+@api.get("/templates/transactions.csv")
+async def transactions_template_csv(current=Depends(get_current_user)):
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(TEMPLATE_COLUMNS)
+    for row in TEMPLATE_SAMPLE:
+        writer.writerow(row)
+    return PlainTextResponse(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=finora-transactions-template.csv"},
+    )
+
+
+@api.get("/templates/transactions.xlsx")
+async def transactions_template_xlsx(current=Depends(get_current_user)):
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Transactions"
+    ws.append(TEMPLATE_COLUMNS)
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="10B981")
+    for cell in ws[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+    for row in TEMPLATE_SAMPLE:
+        ws.append(row)
+    for i, col in enumerate(TEMPLATE_COLUMNS, 1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = max(15, len(col) + 4)
+
+    info = wb.create_sheet("Instructions")
+    info.append(["Column", "Required", "Description"])
+    for cell in info[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+    for row in [
+        ["date", "YES", "YYYY-MM-DD"],
+        ["type", "YES", "income OR expense"],
+        ["amount", "YES", "decimal, e.g. 1234.56"],
+        ["category", "no", "Must match an approved category name in your org"],
+        ["cost_center", "no", "Must match a cost center name"],
+        ["vendor", "no", "Must match a vendor name"],
+        ["payment_method", "no", "bank_transfer | credit_card | ach | wire | cash"],
+        ["note", "no", "free text"],
+    ]:
+        info.append(row)
+    for i in range(1, 4):
+        info.column_dimensions[openpyxl.utils.get_column_letter(i)].width = 28
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return Response(
+        content=out.read(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=finora-transactions-template.xlsx"},
+    )
+
+
+def _parse_xlsx_rows(data: bytes) -> List[Dict[str, str]]:
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        return []
+    headers = [str(h).strip().lower().replace(" ", "_") if h is not None else "" for h in rows[0]]
+    out = []
+    for r in rows[1:]:
+        if all((c is None or str(c).strip() == "") for c in r):
+            continue
+        row = {}
+        for i, h in enumerate(headers):
+            if not h:
+                continue
+            v = r[i] if i < len(r) else None
+            if v is None:
+                row[h] = ""
+            elif hasattr(v, "strftime"):
+                row[h] = v.strftime("%Y-%m-%d")
+            else:
+                row[h] = str(v).strip()
+        out.append(row)
+    return out
+
+
+# ---------- CSV / XLSX Bulk Import (Pro) ----------
 @api.post("/transactions/import-csv")
 async def import_transactions_csv(
     file: UploadFile = File(...),
     current=Depends(get_current_user),
 ):
-    """
-    Import transactions from a CSV. Expected columns (case-insensitive):
-      date, type, amount, category, cost_center, vendor, payment_method, note
-    Rows with unknown category/cost-center/vendor will be created (if role allows)
-    or left unset.
-    """
+    """Import transactions from CSV or XLSX. PRO feature — gated by org.plan."""
+    org = await _get_org(current["org_id"])
+    if org.get("plan") != "pro":
+        raise HTTPException(
+            status_code=402,
+            detail="Bulk import is a Pro feature. Upgrade your plan to unlock.",
+        )
+
     user = await _get_user(current["user_id"])
     raw = await file.read()
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = raw.decode("latin-1")
-    reader = csv.DictReader(io.StringIO(text))
+    filename = (file.filename or "").lower()
 
-    # index existing org data by lowercase name
+    rows: List[Dict[str, str]] = []
+    if filename.endswith(".xlsx") or filename.endswith(".xlsm"):
+        try:
+            rows = _parse_xlsx_rows(raw)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Could not read Excel file: {e}")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1")
+        reader = csv.DictReader(io.StringIO(text))
+        for r in reader:
+            rows.append(
+                {(k or "").strip().lower().replace(" ", "_"): (v or "").strip() for k, v in r.items()}
+            )
+
     cats = await db.categories.find({"org_id": current["org_id"]}, {"_id": 0}).to_list(500)
     ccs = await db.cost_centers.find({"org_id": current["org_id"]}, {"_id": 0}).to_list(500)
     vds = await db.vendors.find({"org_id": current["org_id"]}, {"_id": 0}).to_list(500)
@@ -621,30 +938,30 @@ async def import_transactions_csv(
     ccs_map = {c["name"].lower(): c for c in ccs}
     vds_map = {v["name"].lower(): v for v in vds}
 
+    scope_ccs = await _scope_cost_centers(current)
+
     inserted, skipped, errors = 0, 0, []
-
-    def _norm(d: dict) -> dict:
-        return {(k or "").strip().lower().replace(" ", "_"): (v or "").strip() for k, v in d.items()}
-
     to_insert = []
-    for idx, row_raw in enumerate(reader, start=2):  # row 1 is headers
-        row = _norm(row_raw)
+    for idx, row in enumerate(rows, start=2):
         try:
             tx_type = (row.get("type") or "").lower()
             if tx_type not in ("income", "expense"):
                 raise ValueError(f"invalid type '{tx_type}'")
             if not has_permission(current["role"], _tx_permission(tx_type)):
                 raise ValueError(f"role cannot create {tx_type}")
-            amount_str = row.get("amount") or "0"
+            amount_str = str(row.get("amount") or "0")
             amount = float(amount_str.replace("$", "").replace(",", ""))
             date_str = row.get("date") or ""
-            # basic date validation
             datetime.strptime(date_str, "%Y-%m-%d")
 
             cat = cats_map.get((row.get("category") or "").lower())
             cc = ccs_map.get((row.get("cost_center") or row.get("costcenter") or "").lower())
             vendor = vds_map.get((row.get("vendor") or "").lower())
             payment_method = (row.get("payment_method") or "bank_transfer").lower().replace(" ", "_")
+
+            if scope_ccs is not None:
+                if not cc or cc["id"] not in scope_ccs:
+                    raise ValueError("row cost center out of your scope")
 
             to_insert.append({
                 "id": _uid(),
@@ -684,13 +1001,109 @@ async def import_transactions_csv(
             "imported",
             "transactions",
             None,
-            f"Imported {inserted} rows from CSV",
+            f"Imported {inserted} rows from {file.filename}",
         )
 
+    return {"inserted": inserted, "skipped": skipped, "errors": errors[:20]}
+
+
+# ---------- Invoice AI Extract (Pro) ----------
+@api.post("/transactions/extract-from-invoice")
+async def extract_from_invoice(
+    file: UploadFile = File(...),
+    current=Depends(get_current_user),
+):
+    """Upload an invoice/receipt image or PDF. Gemini 3 Pro extracts structured details."""
+    org = await _get_org(current["org_id"])
+    if org.get("plan") != "pro":
+        raise HTTPException(
+            status_code=402,
+            detail="AI invoice scanning is a Pro feature. Upgrade your plan to unlock.",
+        )
+
+    filename = file.filename or "invoice"
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in {"jpg", "jpeg", "png", "webp", "gif", "pdf"}:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: .{ext}")
+
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File exceeds 10 MB limit")
+
+    mime = file.content_type or mime_for_filename(filename)
+
+    cats = await db.categories.find(
+        {"org_id": current["org_id"], "status": "approved", "type": "expense"}, {"_id": 0}
+    ).to_list(200)
+    vds = await db.vendors.find({"org_id": current["org_id"]}, {"_id": 0}).to_list(300)
+
+    try:
+        parsed = await extract_invoice_details(
+            data,
+            mime,
+            [c["name"] for c in cats],
+            [v["name"] for v in vds],
+        )
+    except Exception as e:
+        logger.exception("Invoice extract failed")
+        raise HTTPException(status_code=500, detail=f"Extraction failed: {e}")
+
+    # Save invoice to storage as the receipt
+    file_id = _uid()
+    storage_path = f"{APP_NAME}/receipts/{current['org_id']}/{file_id}.{ext}"
+    receipt_file_id: Optional[str] = None
+    try:
+        result = put_object(storage_path, data, mime)
+        await db.files.insert_one({
+            "id": file_id,
+            "org_id": current["org_id"],
+            "storage_path": result["path"],
+            "original_filename": filename,
+            "content_type": mime,
+            "size": result.get("size", len(data)),
+            "uploaded_by": current["user_id"],
+            "is_deleted": False,
+            "created_at": _now_iso(),
+        })
+        receipt_file_id = file_id
+    except Exception:
+        logger.exception("Invoice storage save failed (non-fatal)")
+
+    category_id = None
+    category_name = parsed.get("category_hint")
+    if category_name:
+        for c in cats:
+            if c["name"].lower() == str(category_name).lower():
+                category_id = c["id"]
+                category_name = c["name"]
+                break
+        else:
+            category_name = None
+
+    vendor_id = None
+    vendor_name = parsed.get("vendor_name")
+    if vendor_name:
+        for v in vds:
+            if v["name"].lower() == str(vendor_name).lower():
+                vendor_id = v["id"]
+                vendor_name = v["name"]
+                break
+
     return {
-        "inserted": inserted,
-        "skipped": skipped,
-        "errors": errors[:20],  # limit error list
+        "receipt_file_id": receipt_file_id,
+        "receipt_filename": filename,
+        "extracted": {
+            "type": parsed.get("type") or "expense",
+            "amount": parsed.get("amount"),
+            "date": parsed.get("date"),
+            "vendor_id": vendor_id,
+            "vendor_name": vendor_name,
+            "category_id": category_id,
+            "category_name": category_name,
+            "payment_method": parsed.get("payment_method"),
+            "note": parsed.get("note"),
+            "confidence": parsed.get("confidence"),
+        },
     }
 
 
@@ -734,11 +1147,18 @@ async def _maybe_budget_alert(org_id: str, cost_center_id: str | None, date_str:
 # ---------- Budgets ----------
 @api.get("/budgets")
 async def list_budgets(
-    current=Depends(get_current_user), period: Optional[str] = None
+    current=Depends(get_current_user),
+    period: Optional[str] = None,
+    period_type: Optional[str] = None,
 ):
     q: Dict[str, Any] = {"org_id": current["org_id"]}
     if period:
         q["period"] = period
+    if period_type:
+        q["period_type"] = period_type
+    scope_ccs = await _scope_cost_centers(current)
+    if scope_ccs is not None:
+        q["cost_center_id"] = {"$in": scope_ccs}
     items = await db.budgets.find(q, {"_id": 0}).to_list(500)
     return items
 
@@ -750,11 +1170,18 @@ async def upsert_budget(data: BudgetIn, current=Depends(require_permission("*"))
     )
     if not cc:
         raise HTTPException(status_code=404, detail="Cost center not found")
+    # Validate period format by trying to compute range
+    try:
+        _period_range(data.period, data.period_type)
+    except Exception:
+        raise HTTPException(status_code=400, detail=f"Invalid period '{data.period}' for type '{data.period_type}'")
+
     await db.budgets.update_one(
         {
             "org_id": current["org_id"],
             "cost_center_id": data.cost_center_id,
             "period": data.period,
+            "period_type": data.period_type,
         },
         {
             "$set": {
@@ -766,6 +1193,7 @@ async def upsert_budget(data: BudgetIn, current=Depends(require_permission("*"))
                 "org_id": current["org_id"],
                 "cost_center_id": data.cost_center_id,
                 "period": data.period,
+                "period_type": data.period_type,
                 "created_at": _now_iso(),
             },
         },
@@ -776,10 +1204,61 @@ async def upsert_budget(data: BudgetIn, current=Depends(require_permission("*"))
             "org_id": current["org_id"],
             "cost_center_id": data.cost_center_id,
             "period": data.period,
+            "period_type": data.period_type,
         },
         {"_id": 0},
     )
     return doc
+
+
+@api.delete("/budgets/{budget_id}")
+async def delete_budget(budget_id: str, current=Depends(require_permission("*"))):
+    await db.budgets.delete_one({"id": budget_id, "org_id": current["org_id"]})
+    return {"ok": True}
+
+
+@api.get("/budgets/actuals")
+async def budget_actuals(
+    period: str,
+    period_type: str = "monthly",
+    current=Depends(get_current_user),
+):
+    """Return the spend vs budget for a given period, scoped to cost-center admins' CCs."""
+    start, end = _period_range(period, period_type)
+    q_budget: Dict[str, Any] = {
+        "org_id": current["org_id"],
+        "period": period,
+        "period_type": period_type,
+    }
+    scope_ccs = await _scope_cost_centers(current)
+    if scope_ccs is not None:
+        q_budget["cost_center_id"] = {"$in": scope_ccs}
+
+    budgets = await db.budgets.find(q_budget, {"_id": 0}).to_list(200)
+
+    # actuals per cost-center
+    match: Dict[str, Any] = {
+        "org_id": current["org_id"],
+        "type": "expense",
+        "date": {"$gte": start, "$lt": end},
+    }
+    if scope_ccs is not None:
+        match["cost_center_id"] = {"$in": scope_ccs}
+
+    pipeline = [
+        {"$match": match},
+        {"$group": {"_id": "$cost_center_id", "total": {"$sum": "$amount"}}},
+    ]
+    agg = await db.transactions.aggregate(pipeline).to_list(500)
+    actual_by = {r["_id"]: round(r["total"], 2) for r in agg}
+
+    rows = []
+    for b in budgets:
+        rows.append({
+            **b,
+            "actual": actual_by.get(b["cost_center_id"], 0),
+        })
+    return {"period": period, "period_type": period_type, "start": start, "end": end, "rows": rows}
 
 
 # ---------- Members ----------
@@ -895,15 +1374,20 @@ async def list_audit_logs(current=Depends(require_permission("audit"))):
 
 
 # ---------- Dashboard ----------
-async def _dashboard_snapshot(org_id: str) -> Dict[str, Any]:
+async def _dashboard_snapshot(org_id: str, scope_ccs: Optional[List[str]] = None) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     cur_start, cur_end = _month_range(now)
     prev_end = cur_start
     prev_start = _month_range(now.replace(day=1) - timedelta(days=1))[0]
 
+    def _scope(match: Dict[str, Any]) -> Dict[str, Any]:
+        if scope_ccs is not None:
+            match["cost_center_id"] = {"$in": scope_ccs}
+        return match
+
     async def _sum(match):
         pipeline = [
-            {"$match": match},
+            {"$match": _scope(match)},
             {"$group": {"_id": "$type", "total": {"$sum": "$amount"}}},
         ]
         agg = await db.transactions.aggregate(pipeline).to_list(10)
@@ -922,11 +1406,11 @@ async def _dashboard_snapshot(org_id: str) -> Dict[str, Any]:
     # Category breakdown current month
     cat_pipeline = [
         {
-            "$match": {
+            "$match": _scope({
                 "org_id": org_id,
                 "type": "expense",
                 "date": {"$gte": cur_start, "$lt": cur_end},
-            }
+            })
         },
         {
             "$group": {
@@ -996,9 +1480,10 @@ async def _dashboard_snapshot(org_id: str) -> Dict[str, Any]:
 
     # Budgets current month
     period = now.strftime("%Y-%m")
-    budgets = await db.budgets.find(
-        {"org_id": org_id, "period": period}, {"_id": 0}
-    ).to_list(100)
+    q_b: Dict[str, Any] = {"org_id": org_id, "period": period, "period_type": "monthly"}
+    if scope_ccs is not None:
+        q_b["cost_center_id"] = {"$in": scope_ccs}
+    budgets = await db.budgets.find(q_b, {"_id": 0}).to_list(100)
     actual_by_cc: Dict[str, float] = defaultdict(float)
     for cc in cost_centers:
         actual_by_cc[cc["id"]] = cc["total"]
@@ -1056,7 +1541,8 @@ async def _dashboard_snapshot(org_id: str) -> Dict[str, Any]:
 
 @api.get("/dashboard/overview")
 async def dashboard_overview(current=Depends(get_current_user)):
-    return await _dashboard_snapshot(current["org_id"])
+    scope_ccs = await _scope_cost_centers(current)
+    return await _dashboard_snapshot(current["org_id"], scope_ccs)
 
 
 # ---------- AI Chat ----------
@@ -1064,7 +1550,8 @@ async def dashboard_overview(current=Depends(get_current_user)):
 async def ai_chat(data: ChatIn, current=Depends(get_current_user)):
     # Pro plan gating — but we'll allow for demo purposes; flag response
     org = await _get_org(current["org_id"])
-    snapshot = await _dashboard_snapshot(current["org_id"])
+    scope_ccs = await _scope_cost_centers(current)
+    snapshot = await _dashboard_snapshot(current["org_id"], scope_ccs)
     session_id = data.session_id or f"{current['org_id']}-{current['user_id']}"
     try:
         answer = await ask_finora_ai(data.message, session_id, snapshot)

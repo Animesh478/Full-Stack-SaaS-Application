@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Loader2, Plus, Trash2, Building2 } from "lucide-react";
+import { Loader2, Plus, Trash2, Building2, UserCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
@@ -7,14 +7,19 @@ import { toast } from "sonner";
 export default function CostCenters() {
   const { user } = useAuth();
   const [items, setItems] = useState([]);
+  const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [form, setForm] = useState({ name: "", description: "", head: "" });
+  const [form, setForm] = useState({ name: "", description: "", head_id: "" });
   const isAdmin = user?.role === "org_admin";
 
   const load = async () => {
     setLoading(true);
-    const r = await api.get("/cost-centers");
-    setItems(r.data);
+    const [cc, m] = await Promise.all([
+      api.get("/cost-centers"),
+      api.get("/members"),
+    ]);
+    setItems(cc.data);
+    setMembers(m.data);
     setLoading(false);
   };
   useEffect(() => { load(); }, []);
@@ -24,7 +29,21 @@ export default function CostCenters() {
     try {
       await api.post("/cost-centers", form);
       toast.success("Cost center created");
-      setForm({ name: "", description: "", head: "" });
+      setForm({ name: "", description: "", head_id: "" });
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Failed");
+    }
+  };
+
+  const updateHead = async (cc, head_id) => {
+    try {
+      await api.patch(`/cost-centers/${cc.id}`, {
+        name: cc.name,
+        description: cc.description,
+        head_id: head_id || null,
+      });
+      toast.success("Head updated");
       load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Failed");
@@ -42,7 +61,9 @@ export default function CostCenters() {
       <div>
         <div className="overline">Organization</div>
         <h2 className="font-display text-2xl sm:text-3xl tracking-tight">Cost Centers</h2>
-        <p className="text-sm text-[#94A3B8] mt-1">Departments used for budgeting and spend attribution.</p>
+        <p className="text-sm text-[#94A3B8] mt-1">
+          Departments used for budgeting and spend attribution. Assign a <strong>Cost Center Admin</strong> from your team to delegate scoped access.
+        </p>
       </div>
 
       {isAdmin && (
@@ -51,8 +72,11 @@ export default function CostCenters() {
           <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <input required placeholder="Name (e.g. Marketing)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="cc-name" className="finora-input rounded-lg px-3 py-2.5 text-sm" />
             <input placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} data-testid="cc-desc" className="finora-input rounded-lg px-3 py-2.5 text-sm md:col-span-2" />
-            <input placeholder="Department head" value={form.head} onChange={(e) => setForm({ ...form, head: e.target.value })} data-testid="cc-head" className="finora-input rounded-lg px-3 py-2.5 text-sm" />
-            <button type="submit" data-testid="cc-save" className="bg-[#10B981] text-[#090C0A] hover:bg-[#34D399] rounded-lg px-4 py-2.5 text-sm font-medium md:col-span-1">Create</button>
+            <select value={form.head_id} onChange={(e) => setForm({ ...form, head_id: e.target.value })} data-testid="cc-head" className="finora-input rounded-lg px-3 py-2.5 text-sm">
+              <option value="">Head (optional)…</option>
+              {members.map((m) => <option key={m.id} value={m.id}>{m.full_name}</option>)}
+            </select>
+            <button type="submit" data-testid="cc-save" className="bg-[#10B981] text-[#090C0A] hover:bg-[#34D399] rounded-lg px-4 py-2.5 text-sm font-medium md:col-span-4">Create cost center</button>
           </form>
         </div>
       )}
@@ -76,7 +100,32 @@ export default function CostCenters() {
             </div>
             <div className="font-display text-lg">{cc.name}</div>
             {cc.description && <p className="text-sm text-[#94A3B8] mt-1">{cc.description}</p>}
-            {cc.head && <div className="text-xs text-[#64748B] mt-3 font-mono uppercase tracking-widest">Head · {cc.head}</div>}
+
+            <div className="mt-4 pt-3 border-t border-[#1F2924]">
+              <div className="overline mb-1.5 flex items-center gap-1.5">
+                <UserCheck className="w-3 h-3 text-[#10B981]" /> Cost Center Head
+              </div>
+              {isAdmin ? (
+                <select
+                  value={cc.head_id || ""}
+                  onChange={(e) => updateHead(cc, e.target.value)}
+                  data-testid={`cc-head-select-${cc.id}`}
+                  className="finora-input rounded-lg px-2 py-1.5 text-sm w-full"
+                >
+                  <option value="">Unassigned</option>
+                  {members.map((m) => <option key={m.id} value={m.id}>{m.full_name}</option>)}
+                </select>
+              ) : (
+                <div className="text-sm">
+                  {cc.head_name || <span className="text-[#64748B]">Unassigned</span>}
+                </div>
+              )}
+              {cc.head_id && (
+                <div className="text-[10px] font-mono uppercase tracking-widest text-[#64748B] mt-1">
+                  Assign role <span className="text-[#14B8A6]">Cost Center Admin</span> to give scoped access
+                </div>
+              )}
+            </div>
           </div>
         ))}
       </div>

@@ -50,7 +50,27 @@ class Organization(BaseModel):
     name: str
     plan: Literal["free", "pro"] = "free"
     industry: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    country: Optional[str] = None
+    tax_id: Optional[str] = None  # TAX/VAT/GST number
+    email_domain: Optional[str] = None
+    phone: Optional[str] = None
+    website: Optional[str] = None
+    logo_url: Optional[str] = None
     created_at: str = Field(default_factory=_now_iso)
+
+
+class OrganizationUpdateIn(BaseModel):
+    name: Optional[str] = None
+    industry: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    country: Optional[str] = None
+    tax_id: Optional[str] = None
+    email_domain: Optional[str] = None
+    phone: Optional[str] = None
+    website: Optional[str] = None
 
 
 class User(BaseModel):
@@ -66,9 +86,11 @@ class User(BaseModel):
         "expense_manager",
         "income_manager",
         "accounts_manager",
+        "cost_center_admin",
     ] = "org_admin"
     job_title: Optional[str] = None
     avatar_url: Optional[str] = None
+    cost_center_ids: List[str] = Field(default_factory=list)
     status: Literal["active", "invited", "inactive"] = "active"
     created_at: str = Field(default_factory=_now_iso)
 
@@ -83,14 +105,17 @@ class InviteMemberIn(BaseModel):
         "income_manager",
         "accounts_manager",
         "org_admin",
+        "cost_center_admin",
     ]
     job_title: Optional[str] = None
+    cost_center_ids: List[str] = Field(default_factory=list)
 
 
 class UpdateMemberIn(BaseModel):
     role: Optional[str] = None
     status: Optional[str] = None
     job_title: Optional[str] = None
+    cost_center_ids: Optional[List[str]] = None
 
 
 class Category(BaseModel):
@@ -117,14 +142,15 @@ class CostCenter(BaseModel):
     org_id: str
     name: str
     description: Optional[str] = None
-    head: Optional[str] = None
+    head_id: Optional[str] = None
+    head_name: Optional[str] = None
     created_at: str = Field(default_factory=_now_iso)
 
 
 class CostCenterIn(BaseModel):
     name: str
     description: Optional[str] = None
-    head: Optional[str] = None
+    head_id: Optional[str] = None
 
 
 class Vendor(BaseModel):
@@ -185,13 +211,29 @@ class TransactionIn(BaseModel):
     receipt_file_id: Optional[str] = None
 
 
+class TransactionUpdateIn(BaseModel):
+    type: Optional[Literal["income", "expense"]] = None
+    amount: Optional[float] = None
+    date: Optional[str] = None
+    category_id: Optional[str] = None
+    cost_center_id: Optional[str] = None
+    vendor_id: Optional[str] = None
+    payment_method: Optional[str] = None
+    note: Optional[str] = None
+    recurring: Optional[bool] = None
+    recurring_interval: Optional[str] = None
+    recurring_end_date: Optional[str] = None
+    receipt_file_id: Optional[str] = None
+
+
 class Budget(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=_uid)
     org_id: str
     cost_center_id: str
     cost_center_name: Optional[str] = None
-    period: str  # YYYY-MM
+    period: str  # "YYYY-MM" | "YYYY-Q1..Q4" | "YYYY"
+    period_type: Literal["monthly", "quarterly", "yearly"] = "monthly"
     amount: float
     created_at: str = Field(default_factory=_now_iso)
 
@@ -199,6 +241,7 @@ class Budget(BaseModel):
 class BudgetIn(BaseModel):
     cost_center_id: str
     period: str
+    period_type: Literal["monthly", "quarterly", "yearly"] = "monthly"
     amount: float
 
 
